@@ -1,0 +1,148 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Lambda Functions for FAA Data Processing
+
+Parameters:
+  S3BucketName:
+    Type: String
+    Description: Name for the S3 bucket to store FAA data (must be globally unique)
+    Default: faa-registry-data-bucket
+
+Globals:
+  Function:
+    Timeout: 30
+    Runtime: python3.11
+    Architectures:
+      - x86_64
+
+Resources:
+  # S3 Bucket for storing FAA data
+  FAADataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref S3BucketName
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # IAM Role for Lambda - NO custom names
+  FAALambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: FAAS3Access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub "arn:aws:s3:::${FAADataBucket}/*"
+                  - !Sub "arn:aws:s3:::${FAADataBucket}"
+
+  # Lambda Functions - NO custom names
+  FAADownloader:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: faa_downloader.lambda_handler
+      CodeUri: ./lamda_scripts
+      Timeout: 900
+      MemorySize: 1024
+      Role: !GetAtt FAALambdaRole.Arn
+      Environment:
+        Variables:
+          S3_BUCKET: !Ref FAADataBucket
+          S3_DOWNLOAD_PREFIX: data/downloads
+          S3_EXTRACT_PREFIX: data/extracted
+          FAA_URL: https://registry.faa.gov/database/ReleasableAircraft.zip
+          MAX_RETRIES: "3"
+          DOWNLOAD_TIMEOUT: "900"
+          CHUNK_SIZE: "8192"
+          PROGRESS_THRESHOLD: "10"
+          RETRY_DELAY: "10"
+
+  FAATransformer:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: data_transformer.lambda_handler
+      CodeUri: ./lamda_scripts
+      Timeout: 900
+      MemorySize: 2048
+      Role: !GetAtt FAALambdaRole.Arn
+      Environment:
+        Variables:
+          S3_BUCKET: !Ref FAADataBucket
+          S3_EXTRACT_PREFIX: data/extracted
+          S3_TRANSFORMED_PREFIX: data/transformed
+
+  FAADataApi:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: api_handler.lambda_handler
+      CodeUri: ./lamda_scripts
+      Timeout: 900
+      MemorySize: 2048
+      Role: !GetAtt FAALambdaRole.Arn
+      Environment:
+        Variables:
+          S3_BUCKET: !Ref FAADataBucket
+          S3_TRANSFORMED_PREFIX: data/transformed
+      Events:
+        ApiEvent:
+          Type: Api
+          Properties:
+            Path: /aircrafts
+            Method: GET
+        ApiEventById:
+          Type: Api
+          Properties:
+            Path: /aircrafts/{id}
+            Method: GET
+        ApiEventSearch:
+          Type: Api
+          Properties:
+            Path: /search
+            Method: GET
+
+# Simple outputs without exports
+Outputs:
+  FAADataBucketName:
+    Description: Name of the S3 bucket created for FAA data
+    Value: !Ref FAADataBucket
+
+  FAADownloaderFunction:
+    Description: FAA Downloader Lambda Function ARN
+    Value: !GetAtt FAADownloader.Arn
+
+  FAATransformerFunction:
+    Description: FAA Transformer Lambda Function ARN
+    Value: !GetAtt FAATransformer.Arn
+
+  FAADataApiFunction:
+    Description: FAA Data API Lambda Function ARN
+    Value: !GetAtt FAADataApi.Arn
+
+  ApiGatewayUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/aircrafts"
