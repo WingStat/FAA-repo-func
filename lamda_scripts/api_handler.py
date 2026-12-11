@@ -33,19 +33,21 @@ class FAADataAPI:
     def get_latest_transformed_csv(self) -> Optional[str]:
         """Get the latest transformed CSV file from S3."""
         try:
-            response = self.s3_client.list_objects_v2(
-                Bucket=self.s3_bucket,
-                Prefix=self.s3_transformed_prefix,
-                MaxKeys=100
-            )
+            # One listing call returns at most 1,000 keys, oldest names first, so read every page.
+            paginator = self.s3_client.get_paginator('list_objects_v2')
+            objects = [
+                obj
+                for page in paginator.paginate(Bucket=self.s3_bucket, Prefix=self.s3_transformed_prefix)
+                for obj in page.get('Contents', [])
+            ]
             
-            if 'Contents' not in response:
+            if not objects:
                 logger.warning("No transformed CSV files found")
                 return None
             
             # Find CSV files and get the latest one
             csv_files = []
-            for obj in response['Contents']:
+            for obj in objects:
                 key = obj['Key']
                 if key.endswith('.csv'):
                     csv_files.append({
