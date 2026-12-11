@@ -120,16 +120,17 @@ class FAADataTransformer:
             
             # If CommonPrefixes didn't work, try without delimiter to see all objects
             logger.info("CommonPrefixes not found, trying without delimiter...")
-            response_no_delimiter = self.s3_client.list_objects_v2(
-                Bucket=self.s3_bucket,
-                Prefix=self.s3_extract_prefix
-            )
-            
-            logger.info(f"S3 response without delimiter: {response_no_delimiter}")
+            # Read every page: one call stops at 1,000 keys, before the newest extractions.
+            paginator = self.s3_client.get_paginator('list_objects_v2')
+            objects = [
+                obj
+                for page in paginator.paginate(Bucket=self.s3_bucket, Prefix=self.s3_extract_prefix)
+                for obj in page.get('Contents', [])
+            ]
             
             # Look for directory-like prefixes (ending with /)
             extract_dirs = []
-            for obj in response_no_delimiter.get('Contents', []):
+            for obj in objects:
                 key = obj['Key']
                 logger.info(f"Found object: {key}")
                 
